@@ -1,7 +1,8 @@
-# FongMi/Release 更新 -> Telegram 影视壳频道（v7：一个界面，只发 4 个压缩文件）
+# FongMi/Release 更新 -> Telegram 影视壳频道（v8：一个界面，4 个压缩包 + 源码 + JSON，先传后合）
 # 每 30 分钟查一次，有新版才发，没更新就不发。
-# 只发一条消息：用 sendMediaGroup 把 4 个压缩文件放在一个界面里，介绍文字做 caption，不单独发文字、不单独发文件、不放任何链接。
-# 文件：4 个 APK 压缩文件（各约 28-30 MB）。64 位 APK 原文件约 58 MB，机器人发不了，放在压缩文件里，解压就有。
+# 只发一条消息：先把每个文件单独发一次拿到 file_id 再马上删掉，然后用 file_id 发一个媒体组，频道里只看到一条。
+# 这样一次请求里不带文件数据，就不会超过机器人 50 MB 的单次请求上限。
+# 文件（6 个）：4 个 APK 压缩文件（名字带版本，如 leanback-arm64_v8a-5.9.3.zip）+ 源码 zip + JSON 文件。
 # Caption（1024 字以内）：繁体介绍 + Tip 繁体 + 简体介绍 + Tip 简体 + 当前版本 + 发布时间。
 # 位置：tvlolo/fongmi 仓库 .github/workflows/check-fongmi.yml
 # Secrets：TG_BOT_TOKEN、TG_CHAT_ID（@fongmi_release_vip）
@@ -33,6 +34,8 @@ jobs:
           import html
           import json
           import os
+          import time
+          import urllib.parse
           import urllib.request
           import uuid
           import zipfile
@@ -79,38 +82,40 @@ jobs:
               with urllib.request.urlopen(req, timeout=30) as resp:
                   return json.loads(resp.read().decode("utf-8"))
 
-          def tg_send_media_group(token, chat_id, files, caption):
-              if len(caption) > 1024:
-                  caption = caption[:1024]
+          def tg_api(token, method, payload, is_json=False):
+              import urllib.error
+              url = f"https://api.telegram.org/bot{token}/{method}"
+              if is_json:
+                  data = json.dumps(payload).encode("utf-8")
+                  headers = {"Content-Type": "application/json"}
+              else:
+                  data = urllib.parse.urlencode(payload).encode("utf-8")
+                  headers = {"Content-Type": "application/x-www-form-urlencoded"}
+              req = urllib.request.Request(url, data=data, headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=120) as resp:
+                      return json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as e:
+                  try:
+                      print(f"TG {method} 失败：{e.read().decode('utf-8', 'replace')[:500]}")
+                  except Exception:
+                      print(f"TG {method} 失败：HTTP {e.code}")
+                  return {"ok": False}
+              except Exception as e:
+                  print(f"TG {method} 失败：{e}")
+                  return {"ok": False}
+
+          def tg_upload_get_file_id(token, chat_id, path, filename):
               boundary = "----" + uuid.uuid4().hex
-              media = []
-              for i, (attach_name, path, ctype) in enumerate(files):
-                  item = {"type": "document", "media": f"attach://{attach_name}"}
-                  if i == 0:
-                      item["caption"] = caption
-                      item["parse_mode"] = "HTML"
-                  media.append(item)
-              def field(name, value):
-                  return (
-                      f"--{boundary}\r\n"
-                      f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
-                      f"{value}\r\n"
-                  ).encode("utf-8")
+              with open(path, "rb") as f:
+                  data = f.read()
               body = b""
-              body += field("chat_id", chat_id)
-              body += field("media", json.dumps(media, ensure_ascii=False))
-              for attach_name, path, ctype in files:
-                  with open(path, "rb") as f:
-                      data = f.read()
-                  body += (
-                      f"--{boundary}\r\n"
-                      f'Content-Disposition: form-data; name="{attach_name}"; filename="{attach_name}"\r\n'
-                      f"Content-Type: {ctype}\r\n\r\n"
-                  ).encode("utf-8")
-                  body += data + b"\r\n"
+              body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n").encode("utf-8")
+              body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode("utf-8")
+              body += data + b"\r\n"
               body += f"--{boundary}--\r\n".encode("utf-8")
               req = urllib.request.Request(
-                  f"https://api.telegram.org/bot{token}/sendMediaGroup",
+                  f"https://api.telegram.org/bot{token}/sendDocument",
                   data=body,
                   headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
               )
@@ -118,12 +123,36 @@ jobs:
                   with urllib.request.urlopen(req, timeout=600) as resp:
                       result = json.loads(resp.read().decode("utf-8"))
               except Exception as e:
-                  print(f"发媒体组失败：{e}")
-                  return False
+                  print(f"上传失败 {filename}：{e}")
+                  return None
+              if not result.get("ok"):
+                  print(f"上传失败 {filename}：{result}")
+                  return None
+              msg = result["result"]
+              fid = msg.get("document", {}).get("file_id")
+              mid = msg.get("message_id")
+              print(f"已上传 {filename}，file_id 拿到，message_id={mid}")
+              if mid:
+                  r = tg_api(token, "deleteMessage", {"chat_id": chat_id, "message_id": mid})
+                  print(f"删掉临时消息 {mid}：{'成功' if r.get('ok') else '失败，频道里可能多一条'}")
+              time.sleep(1)
+              return fid
+
+          def tg_send_media_group_by_file_id(token, chat_id, file_ids, caption):
+              if len(caption) > 1024:
+                  caption = caption[:1024]
+              media = []
+              for i, (filename, fid) in enumerate(file_ids):
+                  item = {"type": "document", "media": fid}
+                  if i == 0:
+                      item["caption"] = caption
+                      item["parse_mode"] = "HTML"
+                  media.append(item)
+              result = tg_api(token, "sendMediaGroup", {"chat_id": chat_id, "media": media}, is_json=True)
               if not result.get("ok"):
                   print(f"发媒体组失败：{result}")
                   return False
-              print(f"已发媒体组，共 {len(files)} 个文件，message_ids={[m['message_id'] for m in result['result']]}")
+              print(f"已发媒体组，共 {len(file_ids)} 个文件，message_ids={[m['message_id'] for m in result['result']]}")
               return True
 
           def kind_of(name):
@@ -208,7 +237,7 @@ jobs:
               print(f"已下载 {name}，实际 {actual/1024/1024:.1f} MB")
               apk_paths[name] = (path, actual)
               tmp_paths.append(path)
-              zip_name = name.rsplit(".", 1)[0] + ".zip"
+              zip_name = name.rsplit(".", 1)[0] + f"-{tag}.zip"
               zip_path = os.path.join("/tmp", zip_name)
               try:
                   with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -224,15 +253,57 @@ jobs:
                   failed.append(name)
                   continue
               tmp_paths.append(zip_path)
+          send_files = []
           for name in apk_paths:
-              zip_name = name.rsplit(".", 1)[0] + ".zip"
+              zip_name = name.rsplit(".", 1)[0] + f"-{tag}.zip"
               zip_path = os.path.join("/tmp", zip_name)
               if os.path.exists(zip_path) and os.path.getsize(zip_path) <= MAX_UPLOAD:
-                  group_files.append((zip_name, zip_path, "application/zip"))
-          print(f"媒体组共 {len(group_files)} 个文件：{[g[0] for g in group_files]}")
-          if not group_files:
+                  send_files.append((zip_name, zip_path))
+          info = {
+              "version": tag,
+              "published_at": published,
+              "changelog_traditional": body,
+              "changelog_simplified": body_cn,
+              "assets": [
+                  {"name": a.get("name", ""), "size": a.get("size", 0)}
+                  for a in assets
+              ],
+          }
+          json_name = f"FongMi-{tag}.json"
+          json_path = os.path.join("/tmp", json_name)
+          with open(json_path, "w", encoding="utf-8") as f:
+              json.dump(info, f, ensure_ascii=False, indent=2)
+          send_files.append((json_name, json_path))
+          tmp_paths.append(json_path)
+          src_name = f"FongMi-{tag}-source.zip"
+          src_path = os.path.join("/tmp", src_name)
+          src_url = f"https://github.com/FongMi/Release/archive/refs/tags/{tag}.zip"
+          try:
+              sreq = urllib.request.Request(src_url, headers={"User-Agent": "fongmi-release-watch"})
+              with urllib.request.urlopen(sreq, timeout=300) as resp, open(src_path, "wb") as f:
+                  while True:
+                      chunk = resp.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      f.write(chunk)
+              print(f"已下载源码，{os.path.getsize(src_path)} 字节")
+              send_files.append((src_name, src_path))
+              tmp_paths.append(src_path)
+          except Exception as e:
+              print(f"下载源码失败：{e}，不发源码文件")
+          print(f"共 {len(send_files)} 个文件：{[g[0] for g in send_files]}")
+          if not send_files:
               raise SystemExit("没有可发的文件，不更新 last_release.txt")
-          if not tg_send_media_group(token, chat_id, group_files, caption):
+          file_ids = []
+          for fname, fpath in send_files:
+              fid = tg_upload_get_file_id(token, chat_id, fpath, fname)
+              if fid:
+                  file_ids.append((fname, fid))
+              else:
+                  failed.append(fname)
+          if not file_ids:
+              raise SystemExit("全部文件上传失败，不更新 last_release.txt，下次再重试")
+          if not tg_send_media_group_by_file_id(token, chat_id, file_ids, caption):
               raise SystemExit("媒体组发送失败，不更新 last_release.txt，下次再重试")
           for p in tmp_paths:
               try:
