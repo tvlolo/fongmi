@@ -1,9 +1,9 @@
-# FongMi/Release 更新 -> Telegram 影视壳频道（v8：一个界面，4 个压缩包 + 源码 + JSON，先传后合）
+# FongMi/Release 更新 -> Telegram 影视壳频道（v10：先介绍、文件在下面，介绍单独一条文字在上，6 个文件一个媒体组在下，只留简体）
 # 每 30 分钟查一次，有新版才发，没更新就不发。
-# 只发一条消息：先把每个文件单独发一次拿到 file_id 再马上删掉，然后用 file_id 发一个媒体组，频道里只看到一条。
-# 这样一次请求里不带文件数据，就不会超过机器人 50 MB 的单次请求上限。
+# 先发一条介绍文字，再发一个媒体组（6 个文件，不带介绍），频道里看到介绍在上、文件在下。
+# 媒体组仍是先传后合：逐个发一次拿 file_id 再删临时消息，再用 file_id 合组，一次请求不带文件数据，不超 50 MB。
 # 文件（6 个）：4 个 APK 压缩文件（名字带版本，如 leanback-arm64_v8a-5.9.3.zip）+ 源码 zip + JSON 文件。
-# Caption（1024 字以内）：繁体介绍 + Tip 繁体 + 简体介绍 + Tip 简体 + 当前版本 + 发布时间。
+# 介绍（只留简体）：标题 + 简体介绍 + Tip 简体 + 当前版本 + 发布时间，取消繁体。
 # 位置：tvlolo/fongmi 仓库 .github/workflows/check-fongmi.yml
 # Secrets：TG_BOT_TOKEN、TG_CHAT_ID（@fongmi_release_vip）
 
@@ -138,16 +138,18 @@ jobs:
               time.sleep(1)
               return fid
 
-          def tg_send_media_group_by_file_id(token, chat_id, file_ids, caption):
-              if len(caption) > 1024:
-                  caption = caption[:1024]
+          def tg_send_text(token, chat_id, text):
+              result = tg_api(token, "sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}, is_json=True)
+              if not result.get("ok"):
+                  print(f"发介绍失败：{result}")
+                  return False
+              print(f"已发介绍，message_id={result['result'].get('message_id')}")
+              return True
+
+          def tg_send_media_group_by_file_id(token, chat_id, file_ids):
               media = []
-              for i, (filename, fid) in enumerate(file_ids):
-                  item = {"type": "document", "media": fid}
-                  if i == 0:
-                      item["caption"] = caption
-                      item["parse_mode"] = "HTML"
-                  media.append(item)
+              for filename, fid in file_ids:
+                  media.append({"type": "document", "media": fid})
               result = tg_api(token, "sendMediaGroup", {"chat_id": chat_id, "media": media}, is_json=True)
               if not result.get("ok"):
                   print(f"发媒体组失败：{result}")
@@ -198,17 +200,14 @@ jobs:
           body = (rel.get("body") or "").strip()
           body_cn = to_simplified(body) if body else ""
           parts = []
-          parts.append(f"📺 <b>FongMi 影視殼更新：{esc(tag)}</b>")
-          if body:
-              parts.append(esc(body))
-          parts.append("Tip：leanback-TV版，mobile-手機版")
+          parts.append(f"📺 <b>FongMi 影视壳更新：{esc(tag)}</b>")
           if body_cn:
               parts.append(esc(body_cn))
           parts.append("Tip：leanback-TV版，mobile-手机版")
           parts.append(f"当前版本：{esc(tag)}")
           parts.append(f"发布时间：{esc(published)}")
-          caption = "\n\n".join(parts)
-          print(f"Caption 长度：{len(caption)} 字")
+          intro = "\n\n".join(parts)
+          print(f"介绍长度：{len(intro)} 字")
 
           group_files = []
           tmp_paths = []
@@ -303,7 +302,9 @@ jobs:
                   failed.append(fname)
           if not file_ids:
               raise SystemExit("全部文件上传失败，不更新 last_release.txt，下次再重试")
-          if not tg_send_media_group_by_file_id(token, chat_id, file_ids, caption):
+          if not tg_send_text(token, chat_id, intro):
+              raise SystemExit("介绍发送失败，不更新 last_release.txt，下次再重试")
+          if not tg_send_media_group_by_file_id(token, chat_id, file_ids):
               raise SystemExit("媒体组发送失败，不更新 last_release.txt，下次再重试")
           for p in tmp_paths:
               try:
