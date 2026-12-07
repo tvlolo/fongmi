@@ -1,7 +1,8 @@
-# FongMi/Release 更新 -> Telegram 影视壳频道（v2：发文件）
+# FongMi/Release 更新 -> Telegram 影视壳频道（v3：发压缩文件）
 # 每 30 分钟查一次，有新版才发，没更新就不发。
-# 先发一条短消息，再把 APK 当文件发到频道。
-# 注意：机器人发文件上限 50 MB，两个 arm64 的 APK 约 58 MB 发不了文件，只发链接；两个 armeabi 的约 49 MB 发文件。
+# 1. 先发一条消息：更新介绍用源里的繁体原文（不翻译、不删）。
+# 2. 再把 4 个 APK 各自压成一个 zip 发到频道（单个 APK 压完约 28-30 MB，低于机器人 50 MB 上限；两个合压 57 MB、四个合压 114 MB，都超限，所以必须一个一个压）。
+#    压缩文件的说明用简体中文。
 # 位置：tvlolo/fongmi 仓库 .github/workflows/check-fongmi.yml
 # Secrets：TG_BOT_TOKEN、TG_CHAT_ID（@fongmi_release_vip）
 
@@ -69,36 +70,41 @@ jobs:
 
           def kind_of(name):
               if name.startswith("leanback"):
-                  return "TV版"
+                  return "电视版"
               if name.startswith("mobile"):
                   return "手机版"
               return ""
 
-          def send_file(token, chat_id, path, name, tag):
-              kind = kind_of(name)
+          def send_file(token, chat_id, path, display_name, tag, orig_size):
               size_mb = os.path.getsize(path) / 1024 / 1024
-              caption = f"<b>{html.escape(name)}</b>\n{kind} · {size_mb:.1f} MB · FongMi {html.escape(tag)}"
+              orig_mb = orig_size / 1024 / 1024
+              kind = kind_of(display_name)
+              caption = (
+                  f"FongMi {html.escape(tag)} · {kind}\n"
+                  f"{html.escape(display_name)}\n"
+                  f"原文件 {orig_mb:.1f} MB，压缩后 {size_mb:.1f} MB\n"
+                  f"下载后解压安装"
+              )
               cmd = [
                   "curl", "-sS", "--fail", "--max-time", "600",
                   f"https://api.telegram.org/bot{token}/sendDocument",
                   "-F", f"chat_id={chat_id}",
-                  "-F", f"document=@{path};type=application/vnd.android.package-archive;filename={name}",
+                  "-F", f"document=@{path};type=application/zip;filename={os.path.basename(path)}",
                   "-F", f"caption={caption}",
-                  "-F", "parse_mode=HTML",
               ]
               r = subprocess.run(cmd, capture_output=True, text=True, timeout=660)
               if r.returncode != 0:
-                  print(f"发文件失败 {name}：{r.stdout} {r.stderr}")
+                  print(f"发文件失败 {path}：{r.stdout} {r.stderr}")
                   return False
               try:
                   result = json.loads(r.stdout)
               except Exception:
-                  print(f"发文件返回不是 JSON {name}：{r.stdout[:500]}")
+                  print(f"发文件返回不是 JSON {path}：{r.stdout[:500]}")
                   return False
               if not result.get("ok"):
-                  print(f"发文件失败 {name}：{result}")
+                  print(f"发文件失败 {path}：{result}")
                   return False
-              print(f"已发文件 {name}，message_id={result['result']['message_id']}")
+              print(f"已发文件 {path}，message_id={result['result']['message_id']}")
               return True
 
           last = ""
@@ -126,36 +132,34 @@ jobs:
               return html.escape(str(s or ""))
 
           assets = rel.get("assets") or []
+          body = rel.get("body") or ""
           lines = []
-          lines.append(f"📺 <b>FongMi 影视壳更新：{esc(tag)}</b>")
+          lines.append(f"📺 <b>FongMi 影視殼更新：{esc(tag)}</b>")
           lines.append("")
+          if body.strip():
+              lines.append(esc(body.strip()))
+              lines.append("")
           if assets:
               for a in assets:
                   name = a.get("name", "")
                   size = a.get("size", 0)
                   size_mb = size / 1024 / 1024
                   kind = kind_of(name)
-                  if size <= MAX_UPLOAD:
-                      lines.append(f"• {esc(name)}（{size_mb:.1f} MB，{kind}）")
-                  else:
-                      lines.append(f"• <a href=\"{esc(a.get('browser_download_url', ''))}\">{esc(name)}</a>（{size_mb:.1f} MB，{kind}，超 50 MB，点链接下载）")
+                  lines.append(f"• {esc(name)}（{size_mb:.1f} MB，{kind}）")
               lines.append("")
-              lines.append("Tip：leanback-TV版，mobile-手机版")
+              lines.append("Tip：leanback-TV版，mobile-手機版")
 
           text = "\n".join(lines)
           if len(text) > 4000:
               text = text[:4000]
           mid = tg_send_message(token, chat_id, text)
-          print(f"已发文字消息，message_id={mid}")
+          print(f"已发更新介绍消息，message_id={mid}")
 
           for a in assets:
               name = a.get("name", "")
               url = a.get("browser_download_url", "")
               size = a.get("size", 0)
               if not name or not url:
-                  continue
-              if size > MAX_UPLOAD:
-                  print(f"跳过 {name}：{size/1024/1024:.1f} MB，超 50 MB，只发链接")
                   continue
               path = os.path.join("/tmp", name)
               print(f"下载 {name} ...")
@@ -172,14 +176,23 @@ jobs:
                   continue
               actual = os.path.getsize(path)
               print(f"已下载 {name}，实际 {actual/1024/1024:.1f} MB")
-              if actual > MAX_UPLOAD:
-                  print(f"跳过 {name}：实际大小超限，只发链接")
+              zip_name = name.rsplit(".", 1)[0] + ".zip"
+              zip_path = os.path.join("/tmp", zip_name)
+              r = subprocess.run(["zip", "-9", "-q", zip_path, path], capture_output=True, text=True, timeout=300)
+              if r.returncode != 0:
+                  print(f"压缩失败 {name}：{r.stdout} {r.stderr}，改发原文件")
+                  zip_path, zip_name = path, name
+              zsize = os.path.getsize(zip_path)
+              print(f"压缩后 {zip_name}，{zsize/1024/1024:.1f} MB")
+              if zsize > MAX_UPLOAD:
+                  print(f"跳过 {zip_name}：压缩后仍超 50 MB，只发链接")
                   continue
-              send_file(token, chat_id, path, name, tag)
-              try:
-                  os.remove(path)
-              except OSError:
-                  pass
+              send_file(token, chat_id, zip_path, name, tag, actual)
+              for p in (path, zip_path):
+                  try:
+                      os.remove(p)
+                  except OSError:
+                      pass
 
           open(STATE_FILE, "w", encoding="utf-8").write(tag + "\n")
           print(f"已更新 {STATE_FILE} 为 {tag}")
