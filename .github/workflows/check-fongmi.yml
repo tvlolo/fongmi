@@ -1,8 +1,7 @@
-# FongMi/Release 更新 -> Telegram 影视壳频道（v6：一个界面，文件+介绍融合）
+# FongMi/Release 更新 -> Telegram 影视壳频道（v7：一个界面，只发 4 个压缩文件）
 # 每 30 分钟查一次，有新版才发，没更新就不发。
-# 只发一条消息：用 sendMediaGroup 把所有文件放在一个界面里，介绍文字做 caption，不单独发文字、不单独发文件、不放任何链接。
-# 文件（一个媒体组，最多 10 个）：2 个 32 位 APK 原文件 + 4 个 APK 压缩文件 + 1 个 JSON 文件 + 1 个源码 zip。
-#   2 个 64 位 APK 原文件约 58 MB，机器人发不了文件，放在压缩文件里，解压就有。
+# 只发一条消息：用 sendMediaGroup 把 4 个压缩文件放在一个界面里，介绍文字做 caption，不单独发文字、不单独发文件、不放任何链接。
+# 文件：4 个 APK 压缩文件（各约 28-30 MB）。64 位 APK 原文件约 58 MB，机器人发不了，放在压缩文件里，解压就有。
 # Caption（1024 字以内）：繁体介绍 + Tip 繁体 + 简体介绍 + Tip 简体 + 当前版本 + 发布时间。
 # 位置：tvlolo/fongmi 仓库 .github/workflows/check-fongmi.yml
 # Secrets：TG_BOT_TOKEN、TG_CHAT_ID（@fongmi_release_vip）
@@ -225,46 +224,11 @@ jobs:
                   failed.append(name)
                   continue
               tmp_paths.append(zip_path)
-          for name, (path, actual) in apk_paths.items():
-              if actual <= MAX_UPLOAD:
-                  group_files.append((name, path, "application/vnd.android.package-archive"))
           for name in apk_paths:
               zip_name = name.rsplit(".", 1)[0] + ".zip"
               zip_path = os.path.join("/tmp", zip_name)
               if os.path.exists(zip_path) and os.path.getsize(zip_path) <= MAX_UPLOAD:
                   group_files.append((zip_name, zip_path, "application/zip"))
-          info = {
-              "version": tag,
-              "published_at": published,
-              "changelog_traditional": body,
-              "changelog_simplified": body_cn,
-              "assets": [
-                  {"name": a.get("name", ""), "size": a.get("size", 0)}
-                  for a in assets
-              ],
-          }
-          json_name = f"FongMi-{tag}.json"
-          json_path = os.path.join("/tmp", json_name)
-          with open(json_path, "w", encoding="utf-8") as f:
-              json.dump(info, f, ensure_ascii=False, indent=2)
-          group_files.append((json_name, json_path, "application/json"))
-          tmp_paths.append(json_path)
-          src_name = f"FongMi-{tag}-source.zip"
-          src_path = os.path.join("/tmp", src_name)
-          src_url = f"https://github.com/FongMi/Release/archive/refs/tags/{tag}.zip"
-          try:
-              sreq = urllib.request.Request(src_url, headers={"User-Agent": "fongmi-release-watch"})
-              with urllib.request.urlopen(sreq, timeout=300) as resp, open(src_path, "wb") as f:
-                  while True:
-                      chunk = resp.read(1024 * 1024)
-                      if not chunk:
-                          break
-                      f.write(chunk)
-              print(f"已下载源码，{os.path.getsize(src_path)} 字节")
-              group_files.append((src_name, src_path, "application/zip"))
-              tmp_paths.append(src_path)
-          except Exception as e:
-              print(f"下载源码失败：{e}，不发源码文件")
           print(f"媒体组共 {len(group_files)} 个文件：{[g[0] for g in group_files]}")
           if not group_files:
               raise SystemExit("没有可发的文件，不更新 last_release.txt")
