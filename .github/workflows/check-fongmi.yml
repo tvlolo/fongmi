@@ -1,9 +1,12 @@
-# FongMi/Release 更新 -> Telegram 影视壳频道（v4：发压缩文件，Python 直传）
+# FongMi/Release 更新 -> Telegram 影视壳频道（v5：一个页面，繁体+简体，APK+压缩文件）
 # 每 30 分钟查一次，有新版才发，没更新就不发。
-# 1. 先发一条消息：更新介绍用源里的繁体原文（不翻译、不删）。
-# 2. 再把 4 个 APK 各自压成一个 zip 发到频道（单个 APK 压完约 28-30 MB，低于机器人 50 MB 上限）。
-#    压缩文件的说明用简体中文。压缩用 Python zipfile，上传用 Python urllib，不用 curl，避免 curl 打不开文件。
-#    如果有文件发失败，整次运行报错、不更新 last_release.txt，下次定时再重试，不丢文件。
+# 一条文字消息（一个页面），顺序按用户要求：
+#   繁体介绍更新内容 -> APK 文件清单 -> Tip（繁体） -> 简体介绍更新内容 -> APK 压缩文件清单 -> Tip（简体） -> 当前版本 -> 发布时间
+# 再发文件：4 个 APK 各压一个 zip（约 28-30 MB，低于 50 MB 上限，简体说明）；
+#   另发 2 个 32 位 APK 原文件（约 49 MB，低于 50 MB 上限，繁体说明）；
+#   2 个 64 位 APK 原文件约 58 MB，机器人发不了文件，文字消息里留下载链接。
+# 压缩用 Python zipfile，上传用 Python urllib，不用 curl。
+# 如果有文件发失败，整次运行报错、不更新 last_release.txt，下次定时再重试。
 # 位置：tvlolo/fongmi 仓库 .github/workflows/check-fongmi.yml
 # Secrets：TG_BOT_TOKEN、TG_CHAT_ID（@fongmi_release_vip）
 
@@ -42,6 +45,34 @@ jobs:
           STATE_FILE = "last_release.txt"
           MAX_UPLOAD = 49 * 1024 * 1024
 
+          T2S = {
+              "視": "视", "殼": "壳", "顯": "显", "尋": "寻", "譯": "译",
+              "預": "预", "擷": "撷", "時": "时", "體": "体", "轉": "转",
+              "換": "换", "訊": "讯", "頻": "频", "線": "线", "與": "与",
+              "開": "开", "關": "关", "設": "设", "備": "备", "數": "数",
+              "據": "据", "庫": "库", "網": "网", "頁": "页", "錄": "录",
+              "觀": "观", "讓": "让", "說": "说", "話": "话", "語": "语",
+              "讀": "读", "學": "学", "發": "发", "過": "过", "還": "还",
+              "這": "这", "個": "个", "們": "们", "為": "为", "無": "无",
+              "興": "兴", "點": "点", "電": "电", "機": "机", "臺": "台",
+              "國": "国", "際": "际", "會": "会", "應": "应", "後": "后",
+              "復": "复", "雜": "杂", "難": "难", "鐘": "钟", "陽": "阳",
+              "雲": "云", "風": "风", "龍": "龙", "馬": "马", "車": "车",
+              "軟": "软", "盤": "盘", "儲": "储", "傳": "传", "聯": "联",
+              "繫": "系", "絡": "络", "戶": "户", "帳": "账", "錄": "录",
+              "註": "注", "冊": "册", "刪": "删", "增": "增", "對": "对",
+              "錯": "错", "實": "实", "滿": "满", "頭": "头", "長": "长",
+              "問": "问", "題": "题", "圖": "图", "聲": "声", "樂": "乐",
+              "劇": "剧", "節": "节", "廣": "广", "內": "内", "資": "资",
+              "碼": "码", "輸": "输", "佈": "布", "報": "报", "知": "知",
+              "價": "价", "錢": "钱", "萬": "万", "億": "亿", "圖": "图",
+          }
+
+          def to_simplified(s):
+              for a, b in [("支援", "支持"), ("預取", "预取"), ("擷取", "撷取"), ("繁體中文", "繁体中文")]:
+                  s = s.replace(a, b)
+              return "".join(T2S.get(ch, ch) for ch in s)
+
           def get_json(url, token=""):
               req = urllib.request.Request(url, headers={
                   "Accept": "application/vnd.github+json",
@@ -70,16 +101,8 @@ jobs:
                   raise SystemExit(f"Telegram 发送失败：{result}")
               return result["result"]["message_id"]
 
-          def tg_send_file(token, chat_id, path, display_name, tag, orig_size):
+          def tg_send_file(token, chat_id, path, caption, ctype="application/zip"):
               size_mb = os.path.getsize(path) / 1024 / 1024
-              orig_mb = orig_size / 1024 / 1024
-              kind = "电视版" if display_name.startswith("leanback") else "手机版" if display_name.startswith("mobile") else ""
-              caption = (
-                  f"FongMi {tag} · {kind}\n"
-                  f"{display_name}\n"
-                  f"原文件 {orig_mb:.1f} MB，压缩后 {size_mb:.1f} MB\n"
-                  f"下载后解压安装"
-              )
               print(f"准备发文件 {path}，存在={os.path.exists(path)}，大小={size_mb:.1f} MB")
               boundary = "----" + uuid.uuid4().hex
               def field(name, value):
@@ -96,7 +119,7 @@ jobs:
               body += (
                   f"--{boundary}\r\n"
                   f'Content-Disposition: form-data; name="document"; filename="{os.path.basename(path)}"\r\n'
-                  f"Content-Type: application/zip\r\n\r\n"
+                  f"Content-Type: {ctype}\r\n\r\n"
               ).encode("utf-8")
               body += data + b"\r\n"
               body += f"--{boundary}--\r\n".encode("utf-8")
@@ -119,6 +142,13 @@ jobs:
 
           def kind_of(name):
               if name.startswith("leanback"):
+                  return "電視版"
+              if name.startswith("mobile"):
+                  return "手機版"
+              return ""
+
+          def kind_cn(name):
+              if name.startswith("leanback"):
                   return "电视版"
               if name.startswith("mobile"):
                   return "手机版"
@@ -132,7 +162,8 @@ jobs:
           rel = get_json(f"https://api.github.com/repos/{REPO}/releases/latest",
                          os.environ.get("GH_TOKEN", ""))
           tag = rel.get("tag_name", "")
-          print(f"最新版本：{tag}，发布时间：{rel.get('published_at')}")
+          published = rel.get("published_at", "")
+          print(f"最新版本：{tag}，发布时间：{published}")
           if not tag:
               raise SystemExit("没取到最新版本号，GitHub API 可能限流，半小时后自动重试")
 
@@ -149,22 +180,51 @@ jobs:
               return html.escape(str(s or ""))
 
           assets = rel.get("assets") or []
-          body = rel.get("body") or ""
+          body = (rel.get("body") or "").strip()
+          body_cn = to_simplified(body) if body else ""
           lines = []
           lines.append(f"📺 <b>FongMi 影視殼更新：{esc(tag)}</b>")
           lines.append("")
-          if body.strip():
-              lines.append(esc(body.strip()))
+          if body:
+              lines.append(esc(body))
               lines.append("")
           if assets:
+              lines.append("<b>APK 文件：</b>")
               for a in assets:
                   name = a.get("name", "")
                   size = a.get("size", 0)
                   size_mb = size / 1024 / 1024
                   kind = kind_of(name)
-                  lines.append(f"• {esc(name)}（{size_mb:.1f} MB，{kind}）")
-              lines.append("")
+                  url = a.get("browser_download_url", "")
+                  if url:
+                      lines.append(f"• <a href=\"{esc(url)}\">{esc(name)}</a>（{size_mb:.1f} MB，{kind}）")
+                  else:
+                      lines.append(f"• {esc(name)}（{size_mb:.1f} MB，{kind}）")
               lines.append("Tip：leanback-TV版，mobile-手機版")
+              lines.append("")
+          if body_cn:
+              lines.append(esc(body_cn))
+              lines.append("")
+          if assets:
+              lines.append("<b>APK 压缩文件：</b>")
+              for a in assets:
+                  name = a.get("name", "")
+                  size = a.get("size", 0)
+                  size_mb = size / 1024 / 1024
+                  kind = kind_cn(name)
+                  zip_name = name.rsplit(".", 1)[0] + ".zip"
+                  lines.append(f"• {esc(zip_name)}（{kind}，原文件 {size_mb:.1f} MB）")
+              lines.append("Tip：leanback-TV版，mobile-手机版")
+              lines.append("")
+          lines.append("<b>源码：</b>")
+          lines.append(f"• <a href=\"{esc(rel.get('zipball_url', ''))}\">Source code (zip)</a>")
+          lines.append(f"• <a href=\"{esc(rel.get('tarball_url', ''))}\">Source code (tar.gz)</a>")
+          lines.append("")
+          lines.append("<b>JSON 文件：</b>")
+          lines.append(f"• FongMi-{esc(tag)}.json（版本、发布时间、更新内容、下载链接，在下面）")
+          lines.append("")
+          lines.append(f"当前版本：{esc(tag)}")
+          lines.append(f"发布时间：{esc(published)}")
 
           text = "\n".join(lines)
           if len(text) > 4000:
@@ -209,13 +269,81 @@ jobs:
                   print(f"跳过 {zip_name}：压缩后仍超 50 MB")
                   failed.append(name)
                   continue
-              if not tg_send_file(token, chat_id, zip_path, name, tag, actual):
+              kind = kind_cn(name)
+              caption_cn = (
+                  f"FongMi {tag} · {kind}\n"
+                  f"{name}\n"
+                  f"原文件 {actual/1024/1024:.1f} MB，压缩后 {zsize/1024/1024:.1f} MB\n"
+                  f"下载后解压安装"
+              )
+              if not tg_send_file(token, chat_id, zip_path, caption_cn, "application/zip"):
                   failed.append(name)
+              if actual <= MAX_UPLOAD:
+                  kind_tw = kind_of(name)
+                  caption_tw = (
+                      f"FongMi {tag} · {kind_tw}\n"
+                      f"{name}\n"
+                      f"{actual/1024/1024:.1f} MB"
+                  )
+                  if not tg_send_file(token, chat_id, path, caption_tw, "application/vnd.android.package-archive"):
+                      failed.append(name + "（原文件）")
+              else:
+                  print(f"{name} 原文件 {actual/1024/1024:.1f} MB 超 50 MB，只发压缩文件和链接")
               for p in (path, zip_path):
                   try:
                       os.remove(p)
                   except OSError:
                       pass
+
+          info = {
+              "version": tag,
+              "published_at": published,
+              "changelog_traditional": body,
+              "changelog_simplified": body_cn,
+              "assets": [
+                  {"name": a.get("name", ""), "size": a.get("size", 0), "download_url": a.get("browser_download_url", "")}
+                  for a in assets
+              ],
+              "source_zip": rel.get("zipball_url", ""),
+              "source_tar": rel.get("tarball_url", ""),
+          }
+          json_name = f"FongMi-{tag}.json"
+          json_path = os.path.join("/tmp", json_name)
+          with open(json_path, "w", encoding="utf-8") as f:
+              json.dump(info, f, ensure_ascii=False, indent=2)
+          print(f"已生成 {json_name}，{os.path.getsize(json_path)} 字节")
+          if not tg_send_file(token, chat_id, json_path, f"FongMi {tag}\n{json_name}\n版本、发布时间、更新内容、下载链接", "application/json"):
+              failed.append(json_name)
+          try:
+              os.remove(json_path)
+          except OSError:
+              pass
+          src_url = rel.get("zipball_url", "")
+          if src_url:
+              src_name = f"FongMi-{tag}-source.zip"
+              src_path = os.path.join("/tmp", src_name)
+              print(f"下载源码 {src_url} ...")
+              try:
+                  sreq = urllib.request.Request(src_url, headers={"User-Agent": "fongmi-release-watch", "Accept": "application/octet-stream"})
+                  with urllib.request.urlopen(sreq, timeout=300) as resp, open(src_path, "wb") as f:
+                      while True:
+                          chunk = resp.read(1024 * 1024)
+                          if not chunk:
+                              break
+                          f.write(chunk)
+                  ssize = os.path.getsize(src_path)
+                  print(f"已下载源码，{ssize/1024/1024:.1f} MB")
+                  if ssize <= MAX_UPLOAD:
+                      if not tg_send_file(token, chat_id, src_path, f"FongMi {tag} 源码\n{src_name}", "application/zip"):
+                          failed.append(src_name)
+                  else:
+                      print(f"源码 {ssize/1024/1024:.1f} MB 超 50 MB，只留链接")
+              except Exception as e:
+                  print(f"下载源码失败：{e}，只留链接")
+              try:
+                  os.remove(src_path)
+              except OSError:
+                  pass
 
           if failed:
               raise SystemExit(f"有文件没发出去：{failed}，不更新 {STATE_FILE}，下次再重试")
