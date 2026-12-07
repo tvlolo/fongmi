@@ -1,0 +1,318 @@
+# MyTV 预览版 -> Telegram 影视壳频道（v1：一个界面，文件在上、介绍在下）
+# 每 30 分钟查一次 mytv-android/mytv-android 的 Release 列表，取第一个 prerelease=true 的预览版，
+# 有新预览版才发，没更新就不发。稳定版不跟。
+# 只发一条消息：先把每个文件单独发一次拿到 file_id 再马上删掉，然后用 file_id 发一个媒体组，频道里只看到一条。
+# 这样一次请求里不带文件数据，就不会超过机器人 50 MB 的单次请求上限。
+# 文件：6 个 50MB 以内的 APK 原文件（直接发 APK，不用压 zip）+ 源码 zip + JSON 文件。
+# 两个 x5offline 离线版 APK（约 57MB、64.5MB）超 50MB 发不出去，跳过并在介绍里说明。
+# Caption（1024 字以内）：标题 + 提示 + 自上一预览版以来的更新 + Tip + 未发文件说明 + 当前版本 + 发布时间。
+# 介绍放在媒体组最后一个文件上，这样文件都在上面、介绍在下面。
+# 位置：tvlolo/fongmi 仓库 .github/workflows/check-mytv.yml，基线文件 last_mytv_release.txt
+# Secrets：TG_BOT_TOKEN、TG_CHAT_ID（@fongmi_release_vip），复用 FongMi 那个仓库已有的 Secrets
+
+name: Check MyTV Preview Release
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check latest preview release and notify
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - << 'PY'
+          import html
+          import json
+          import os
+          import time
+          import urllib.parse
+          import urllib.request
+          import uuid
+
+          REPO = "mytv-android/mytv-android"
+          STATE_FILE = "last_mytv_release.txt"
+          MAX_UPLOAD = 49 * 1024 * 1024
+
+          def get_json(url, token=""):
+              req = urllib.request.Request(url, headers={
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "mytv-preview-watch",
+              })
+              if token:
+                  req.add_header("Authorization", f"Bearer {token}")
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def tg_api(token, method, payload, is_json=False):
+              import urllib.error
+              url = f"https://api.telegram.org/bot{token}/{method}"
+              if is_json:
+                  data = json.dumps(payload).encode("utf-8")
+                  headers = {"Content-Type": "application/json"}
+              else:
+                  data = urllib.parse.urlencode(payload).encode("utf-8")
+                  headers = {"Content-Type": "application/x-www-form-urlencoded"}
+              req = urllib.request.Request(url, data=data, headers=headers)
+              try:
+                  with urllib.request.urlopen(req, timeout=120) as resp:
+                      return json.loads(resp.read().decode("utf-8"))
+              except urllib.error.HTTPError as e:
+                  try:
+                      print(f"TG {method} 失败：{e.read().decode('utf-8', 'replace')[:500]}")
+                  except Exception:
+                      print(f"TG {method} 失败：HTTP {e.code}")
+                  return {"ok": False}
+              except Exception as e:
+                  print(f"TG {method} 失败：{e}")
+                  return {"ok": False}
+
+          def tg_upload_get_file_id(token, chat_id, path, filename):
+              boundary = "----" + uuid.uuid4().hex
+              with open(path, "rb") as f:
+                  data = f.read()
+              body = b""
+              body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n").encode("utf-8")
+              body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode("utf-8")
+              body += data + b"\r\n"
+              body += f"--{boundary}--\r\n".encode("utf-8")
+              req = urllib.request.Request(
+                  f"https://api.telegram.org/bot{token}/sendDocument",
+                  data=body,
+                  headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=600) as resp:
+                      result = json.loads(resp.read().decode("utf-8"))
+              except Exception as e:
+                  print(f"上传失败 {filename}：{e}")
+                  return None
+              if not result.get("ok"):
+                  print(f"上传失败 {filename}：{result}")
+                  return None
+              msg = result["result"]
+              fid = msg.get("document", {}).get("file_id")
+              mid = msg.get("message_id")
+              print(f"已上传 {filename}，file_id 拿到，message_id={mid}")
+              if mid:
+                  r = tg_api(token, "deleteMessage", {"chat_id": chat_id, "message_id": mid})
+                  print(f"删掉临时消息 {mid}：{'成功' if r.get('ok') else '失败，频道里可能多一条'}")
+              time.sleep(1)
+              return fid
+
+          def tg_send_media_group_by_file_id(token, chat_id, file_ids, caption):
+              if len(caption) > 1024:
+                  caption = caption[:1024]
+              media = []
+              for i, (filename, fid) in enumerate(file_ids):
+                  item = {"type": "document", "media": fid}
+                  if i == len(file_ids) - 1:
+                      item["caption"] = caption
+                      item["parse_mode"] = "HTML"
+                  media.append(item)
+              result = tg_api(token, "sendMediaGroup", {"chat_id": chat_id, "media": media}, is_json=True)
+              if not result.get("ok"):
+                  print(f"发媒体组失败：{result}")
+                  return False
+              print(f"已发媒体组，共 {len(file_ids)} 个文件，message_ids={[m['message_id'] for m in result['result']]}")
+              return True
+
+          last = ""
+          if os.path.exists(STATE_FILE):
+              last = open(STATE_FILE, encoding="utf-8").read().strip()
+          print(f"上次已通知：{last or '(无记录)'}")
+
+          releases = get_json(f"https://api.github.com/repos/{REPO}/releases?per_page=10",
+                              os.environ.get("GH_TOKEN", ""))
+          rel = None
+          for r in releases:
+              if r.get("prerelease"):
+                  rel = r
+                  break
+          if not rel:
+              raise SystemExit("没取到预览版，GitHub API 可能限流，半小时后自动重试")
+          tag = rel.get("tag_name", "")
+          published = rel.get("published_at", "")
+          print(f"最新预览版：{tag}，发布时间：{published}")
+          if not tag:
+              raise SystemExit("没取到版本号，半小时后自动重试")
+
+          if tag == last:
+              print("没有新预览版，不发 TG")
+              raise SystemExit(0)
+
+          token = os.environ.get("TG_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TG_CHAT_ID", "").strip()
+          if not token or not chat_id:
+              raise SystemExit("缺少 Secret：请在仓库里加 TG_BOT_TOKEN 和 TG_CHAT_ID")
+
+          def esc(s):
+              return html.escape(str(s or ""))
+
+          body = (rel.get("body") or "").strip()
+          preview_part = ""
+          tip_line = ""
+          if body:
+              lines = body.split("\n")
+              in_preview = False
+              buf = []
+              for ln in lines:
+                  if ln.startswith("## 自上一预览版本以来"):
+                      in_preview = True
+                      continue
+                  if ln.startswith("## 自上一稳定版本以来"):
+                      break
+                  if ln.startswith("提示："):
+                      tip_line = ln.strip()
+                      continue
+                  if in_preview:
+                      buf.append(ln)
+              preview_part = "\n".join(buf).strip()
+          parts = []
+          parts.append(f"📺 <b>MyTV 预览版更新：{esc(tag)}</b>")
+          if tip_line:
+              parts.append(esc(tip_line))
+          if preview_part:
+              parts.append(esc(preview_part))
+          parts.append("Tip：arm64-v8a-64位，armeabi-v7a-32位，all-通用包，disguised-伪装版")
+          parts.append(f"当前版本：{esc(tag)}")
+          parts.append(f"发布时间：{esc(published)}")
+          caption = "\n\n".join(parts)
+          print(f"Caption 长度：{len(caption)} 字")
+
+          group_files = []
+          tmp_paths = []
+          failed = []
+          skipped_big = []
+          assets = rel.get("assets") or []
+          for a in assets:
+              name = a.get("name", "")
+              url = a.get("browser_download_url", "")
+              size = a.get("size", 0)
+              if not name or not url:
+                  continue
+              if not name.endswith(".apk"):
+                  continue
+              if size > MAX_UPLOAD:
+                  print(f"跳过 {name}：{size/1024/1024:.1f} MB，超 50 MB 机器人发不出去")
+                  skipped_big.append(name)
+                  continue
+              path = os.path.join("/tmp", name)
+              print(f"下载 {name} ...")
+              req = urllib.request.Request(url, headers={"User-Agent": "mytv-preview-watch", "Accept": "application/octet-stream"})
+              try:
+                  with urllib.request.urlopen(req, timeout=600) as resp, open(path, "wb") as f:
+                      while True:
+                          chunk = resp.read(1024 * 1024)
+                          if not chunk:
+                              break
+                          f.write(chunk)
+              except Exception as e:
+                  print(f"下载失败 {name}：{e}")
+                  failed.append(name)
+                  continue
+              actual = os.path.getsize(path)
+              print(f"已下载 {name}，实际 {actual/1024/1024:.1f} MB")
+              if actual > MAX_UPLOAD:
+                  print(f"跳过 {name}：实际大小超 50 MB")
+                  skipped_big.append(name)
+                  try:
+                      os.remove(path)
+                  except OSError:
+                      pass
+                  continue
+              group_files.append((name, path))
+              tmp_paths.append(path)
+          send_files = list(group_files)
+          info = {
+              "version": tag,
+              "published_at": published,
+              "prerelease": True,
+              "changelog_preview": preview_part,
+              "changelog_full": body,
+              "assets": [
+                  {"name": a.get("name", ""), "size": a.get("size", 0)}
+                  for a in assets
+              ],
+              "skipped_too_large": skipped_big,
+          }
+          json_name = f"MyTV-{tag}.json"
+          json_path = os.path.join("/tmp", json_name)
+          with open(json_path, "w", encoding="utf-8") as f:
+              json.dump(info, f, ensure_ascii=False, indent=2)
+          send_files.append((json_name, json_path))
+          tmp_paths.append(json_path)
+          src_name = f"MyTV-{tag}-source.zip"
+          src_path = os.path.join("/tmp", src_name)
+          src_url = f"https://github.com/mytv-android/mytv-android/archive/refs/tags/{tag}.zip"
+          try:
+              sreq = urllib.request.Request(src_url, headers={"User-Agent": "mytv-preview-watch"})
+              with urllib.request.urlopen(sreq, timeout=600) as resp, open(src_path, "wb") as f:
+                  while True:
+                      chunk = resp.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      f.write(chunk)
+              ssize = os.path.getsize(src_path)
+              print(f"已下载源码，{ssize/1024/1024:.1f} MB")
+              if ssize <= MAX_UPLOAD:
+                  send_files.append((src_name, src_path))
+                  tmp_paths.append(src_path)
+              else:
+                  print("源码超 50 MB，不发源码文件")
+                  skipped_big.append(src_name)
+          except Exception as e:
+              print(f"下载源码失败：{e}，不发源码文件")
+          if skipped_big:
+              note = "未发文件（超 50MB，机器人发不出去）：\n" + "\n".join(skipped_big)
+              caption = (caption + "\n\n" + note)[:1024]
+          print(f"共 {len(send_files)} 个文件：{[g[0] for g in send_files]}")
+          if not send_files:
+              raise SystemExit("没有可发的文件，不更新基线")
+          file_ids = []
+          for fname, fpath in send_files:
+              fid = tg_upload_get_file_id(token, chat_id, fpath, fname)
+              if fid:
+                  file_ids.append((fname, fid))
+              else:
+                  failed.append(fname)
+          if not file_ids:
+              raise SystemExit("全部文件上传失败，不更新基线，下次再重试")
+          if not tg_send_media_group_by_file_id(token, chat_id, file_ids, caption):
+              raise SystemExit("媒体组发送失败，不更新基线，下次再重试")
+          for p in tmp_paths:
+              try:
+                  os.remove(p)
+              except OSError:
+                  pass
+          if failed:
+              print(f"注意：部分文件失败：{failed}，但媒体组已发，仍更新基线避免重复刷屏")
+          open(STATE_FILE, "w", encoding="utf-8").write(tag + "\n")
+          print(f"已更新 {STATE_FILE} 为 {tag}")
+          PY
+
+      - name: Save new version
+        if: success()
+        run: |
+          if git status --porcelain | grep -q last_mytv_release.txt; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add last_mytv_release.txt
+            git commit -m "chore: update last mytv preview to $(cat last_mytv_release.txt)"
+            git pull --rebase
+            git push
+          else
+            echo "last_mytv_release.txt 没变，不用提交"
+          fi
