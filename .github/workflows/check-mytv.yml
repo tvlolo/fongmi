@@ -3,8 +3,8 @@
 # 有新预览版才发，没更新就不发。稳定版不跟。
 # 只发一条消息：先把每个文件单独发一次拿到 file_id 再马上删掉，然后用 file_id 发一个媒体组，频道里只看到一条。
 # 这样一次请求里不带文件数据，就不会超过机器人 50 MB 的单次请求上限。
-# 文件：6 个 APK 各压一个 zip（名字把 .apk 换成 .zip，里面已带版本号）+ 源码 zip + JSON 文件。
-# 两个 x5offline 离线版 APK（约 57MB、64.5MB）超 50MB 发不出去，跳过并在介绍里说明。
+# 文件：6 个 50MB 以内的 APK 原文件直接发 + 源码 zip + JSON 文件。
+# 两个 x5offline 离线版 APK（约 57MB、64.5MB）超 50MB 发不出去，跳过并在介绍里给下载链接。
 # Caption（1024 字以内）：标题 + 提示 + 自上一预览版以来的更新 + Tip + 未发文件说明 + 当前版本 + 发布时间。
 # 介绍放在媒体组最后一个文件上，这样文件都在上面、介绍在下面。
 # 位置：tvlolo/fongmi 仓库 .github/workflows/check-mytv.yml，基线文件 last_mytv_release.txt
@@ -41,7 +41,6 @@ jobs:
           import urllib.parse
           import urllib.request
           import uuid
-          import zipfile
 
           REPO = "mytv-android/mytv-android"
           STATE_FILE = "last_mytv_release.txt"
@@ -208,7 +207,7 @@ jobs:
                   continue
               if size > MAX_UPLOAD:
                   print(f"跳过 {name}：{size/1024/1024:.1f} MB，超 50 MB 机器人发不出去")
-                  skipped_big.append(name)
+                  skipped_big.append((name, url))
                   continue
               path = os.path.join("/tmp", name)
               print(f"下载 {name} ...")
@@ -228,30 +227,14 @@ jobs:
               print(f"已下载 {name}，实际 {actual/1024/1024:.1f} MB")
               if actual > MAX_UPLOAD:
                   print(f"跳过 {name}：实际大小超 50 MB")
-                  skipped_big.append(name)
+                  skipped_big.append((name, url))
                   try:
                       os.remove(path)
                   except OSError:
                       pass
                   continue
-              zip_name = name.rsplit(".", 1)[0] + ".zip"
-              zip_path = os.path.join("/tmp", zip_name)
-              try:
-                  with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-                      z.write(path, arcname=name)
-              except Exception as e:
-                  print(f"压缩失败 {name}：{e}")
-                  failed.append(name)
-                  continue
-              zsize = os.path.getsize(zip_path)
-              print(f"压缩后 {zip_name}，{zsize/1024/1024:.1f} MB")
-              if zsize > MAX_UPLOAD:
-                  print(f"跳过 {zip_name}：压缩后仍超 50 MB")
-                  skipped_big.append(name)
-                  continue
-              group_files.append((zip_name, zip_path))
+              group_files.append((name, path))
               tmp_paths.append(path)
-              tmp_paths.append(zip_path)
           send_files = list(group_files)
           info = {
               "version": tag,
@@ -260,10 +243,11 @@ jobs:
               "changelog_preview": preview_part,
               "changelog_full": body,
               "assets": [
-                  {"name": a.get("name", ""), "size": a.get("size", 0)}
+                  {"name": a.get("name", ""), "size": a.get("size", 0),
+                   "url": a.get("browser_download_url", "")}
                   for a in assets
               ],
-              "skipped_too_large": skipped_big,
+              "skipped_too_large": [nm for nm, _u in skipped_big],
           }
           json_name = f"MyTV-{tag}.json"
           json_path = os.path.join("/tmp", json_name)
@@ -289,11 +273,17 @@ jobs:
                   tmp_paths.append(src_path)
               else:
                   print("源码超 50 MB，不发源码文件")
-                  skipped_big.append(src_name)
+                  skipped_big.append((src_name, src_url))
           except Exception as e:
               print(f"下载源码失败：{e}，不发源码文件")
           if skipped_big:
-              note = "未发文件（超 50MB，机器人发不出去）：\n" + "\n".join(skipped_big)
+              lines = ["未发文件（超 50MB，机器人发不出去，点链接下载）："]
+              for nm, u in skipped_big:
+                  if u:
+                      lines.append(f'<a href="{u}">{nm}</a>')
+                  else:
+                      lines.append(nm)
+              note = "\n".join(lines)
               caption = (caption + "\n\n" + note)[:1024]
           print(f"共 {len(send_files)} 个文件：{[g[0] for g in send_files]}")
           if not send_files:
