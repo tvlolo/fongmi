@@ -1,20 +1,3 @@
-# FongMi/Release 更新 -> Telegram 影视壳频道
-# 这是监控别人仓库的办法：FongMi/Release 不是你的仓库，加不了 webhook / Actions，
-# 所以在你自己的仓库里放这个文件，每 30 分钟去 GitHub API 查一次最新 Release，
-# 有新版本才发 TG，没更新就不发。
-#
-# 放到你自己的监控仓库里，位置：.github/workflows/check-fongmi.yml
-# 监控仓库建议新建一个，例如：fongmi-release-watch（公开或私有都可以）
-# 同时在仓库根目录放一个 last_release.txt，内容只有一行：5.9.3
-#   （这是 2026-12-06 查到的最新版，先把它当基线，这样第一次跑不会把旧版重发一遍）
-#
-# 仓库 Secrets（Settings -> Secrets and variables -> Actions）：
-#   TG_BOT_TOKEN : @ly_news_bot 的 Token，你自己填，别写进文件、别发聊天里
-#   TG_CHAT_ID   : 影视壳频道的用户名，例如 @xxxx ，并把 @ly_news_bot 加为频道管理员（给“发消息”权限）
-#                 如果频道是私有的，填频道 ID，例如 -1001234567890
-#
-# 测试：Actions -> Check FongMi Release -> Run workflow，手动跑一次
-# 正常情况：没新版就不发；想验证发消息是否通，把 last_release.txt 改成 5.9.2 再手动跑一次，就会发一条 5.9.3 的通知
 
 name: Check FongMi Release
 
