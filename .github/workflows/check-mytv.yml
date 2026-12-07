@@ -3,7 +3,7 @@
 # 有新预览版才发，没更新就不发。稳定版不跟。
 # 只发一条消息：先把每个文件单独发一次拿到 file_id 再马上删掉，然后用 file_id 发一个媒体组，频道里只看到一条。
 # 这样一次请求里不带文件数据，就不会超过机器人 50 MB 的单次请求上限。
-# 文件：6 个 50MB 以内的 APK 原文件（直接发 APK，不用压 zip）+ 源码 zip + JSON 文件。
+# 文件：6 个 APK 各压一个 zip（名字把 .apk 换成 .zip，里面已带版本号）+ 源码 zip + JSON 文件。
 # 两个 x5offline 离线版 APK（约 57MB、64.5MB）超 50MB 发不出去，跳过并在介绍里说明。
 # Caption（1024 字以内）：标题 + 提示 + 自上一预览版以来的更新 + Tip + 未发文件说明 + 当前版本 + 发布时间。
 # 介绍放在媒体组最后一个文件上，这样文件都在上面、介绍在下面。
@@ -41,6 +41,7 @@ jobs:
           import urllib.parse
           import urllib.request
           import uuid
+          import zipfile
 
           REPO = "mytv-android/mytv-android"
           STATE_FILE = "last_mytv_release.txt"
@@ -233,8 +234,24 @@ jobs:
                   except OSError:
                       pass
                   continue
-              group_files.append((name, path))
+              zip_name = name.rsplit(".", 1)[0] + ".zip"
+              zip_path = os.path.join("/tmp", zip_name)
+              try:
+                  with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+                      z.write(path, arcname=name)
+              except Exception as e:
+                  print(f"压缩失败 {name}：{e}")
+                  failed.append(name)
+                  continue
+              zsize = os.path.getsize(zip_path)
+              print(f"压缩后 {zip_name}，{zsize/1024/1024:.1f} MB")
+              if zsize > MAX_UPLOAD:
+                  print(f"跳过 {zip_name}：压缩后仍超 50 MB")
+                  skipped_big.append(name)
+                  continue
+              group_files.append((zip_name, zip_path))
               tmp_paths.append(path)
+              tmp_paths.append(zip_path)
           send_files = list(group_files)
           info = {
               "version": tag,
