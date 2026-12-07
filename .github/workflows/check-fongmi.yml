@@ -1,7 +1,7 @@
-# FongMi/Release 更新 -> Telegram 影视壳频道（v12：标题单独一条在最上面，文件在上、介绍在下（介绍里也带标题，两个标题），只留简体）
+# FongMi/Release 更新 -> Telegram 影视壳频道（v11：一个界面，文件在上、介绍在下，只留简体介绍）
 # 每 30 分钟查一次，有新版才发，没更新就不发。
-# 先发一条只有标题的文字（上面不带版本号），再发媒体组（文件在上、介绍在下，介绍里也带标题），频道里标题在最上面，介绍里也有标题，共两个标题。
-# 媒体组仍是先传后合：逐个发一次拿 file_id 再删临时消息，再用 file_id 合组，一次请求不带文件数据，不超 50 MB。
+# 只发一条消息：先把每个文件单独发一次拿到 file_id 再马上删掉，然后用 file_id 发一个媒体组，频道里只看到一条。
+# 这样一次请求里不带文件数据，就不会超过机器人 50 MB 的单次请求上限。
 # 文件（6 个）：4 个 APK 压缩文件（名字带版本，如 leanback-arm64_v8a-5.9.3.zip）+ 源码 zip + JSON 文件。
 # Caption（1024 字以内）：只留简体介绍 + Tip 简体 + 当前版本 + 发布时间，取消繁体。
 # 介绍放在媒体组最后一个文件上，这样 6 个文件都在上面、介绍在下面，不会一个文件跑到介绍上面。
@@ -138,14 +138,6 @@ jobs:
                   print(f"删掉临时消息 {mid}：{'成功' if r.get('ok') else '失败，频道里可能多一条'}")
               time.sleep(1)
               return fid
-
-          def tg_send_text(token, chat_id, text):
-              result = tg_api(token, "sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}, is_json=True)
-              if not result.get("ok"):
-                  print(f"发标题失败：{result}")
-                  return False
-              print(f"已发标题，message_id={result['result'].get('message_id')}")
-              return True
 
           def tg_send_media_group_by_file_id(token, chat_id, file_ids, caption):
               if len(caption) > 1024:
@@ -309,9 +301,6 @@ jobs:
                   failed.append(fname)
           if not file_ids:
               raise SystemExit("全部文件上传失败，不更新 last_release.txt，下次再重试")
-          title_text = "📺 <b>FongMi 影视壳更新</b>"
-          if not tg_send_text(token, chat_id, title_text):
-              raise SystemExit("标题发送失败，不更新 last_release.txt，下次再重试")
           if not tg_send_media_group_by_file_id(token, chat_id, file_ids, caption):
               raise SystemExit("媒体组发送失败，不更新 last_release.txt，下次再重试")
           for p in tmp_paths:
