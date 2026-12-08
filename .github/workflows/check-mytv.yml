@@ -1,16 +1,16 @@
-# MyTV 预览版 -> Telegram 影视壳频道（v1：一个界面，文件在上、介绍在下）
-# 每 30 分钟查一次 mytv-android/mytv-android 的 Release 列表，取第一个 prerelease=true 的预览版，
-# 有新预览版才发，没更新就不发。稳定版不跟。
+# MyTV 更新 -> Telegram 影视壳频道（v2：一个界面，文件在上、介绍在下）
+# 每 30 分钟查一次 mytv-android/mytv-android 的 Release 列表，取第一个（最新发布的），
+# 稳定版和预览版都跟，有新版才发，没更新就不发。
 # 只发一条消息：先把每个文件单独发一次拿到 file_id 再马上删掉，然后用 file_id 发一个媒体组，频道里只看到一条。
 # 这样一次请求里不带文件数据，就不会超过机器人 50 MB 的单次请求上限。
 # 文件：6 个 50MB 以内的 APK 原文件直接发 + 源码 zip + JSON 文件。
 # 两个 x5offline 离线版 APK（约 57MB、64.5MB）超 50MB 发不出去，跳过并在介绍里给下载链接。
-# Caption（1024 字以内）：标题 + 提示 + 自上一预览版以来的更新 + Tip + 未发文件说明 + 当前版本 + 发布时间。
+# Caption（1024 字以内）：标题（稳定版/预览版）+ 提示 + 更新内容 + Tip + 未发文件说明 + 当前版本 + 发布时间。
 # 介绍放在媒体组最后一个文件上，这样文件都在上面、介绍在下面。
 # 位置：tvlolo/fongmi 仓库 .github/workflows/check-mytv.yml，基线文件 last_mytv_release.txt
 # Secrets：TG_BOT_TOKEN、TG_CHAT_ID（@fongmi_release_vip），复用 FongMi 那个仓库已有的 Secrets
 
-name: Check MyTV Preview Release
+name: Check MyTV Release
 
 on:
   schedule:
@@ -136,21 +136,19 @@ jobs:
 
           releases = get_json(f"https://api.github.com/repos/{REPO}/releases?per_page=10",
                               os.environ.get("GH_TOKEN", ""))
-          rel = None
-          for r in releases:
-              if r.get("prerelease"):
-                  rel = r
-                  break
+          rel = releases[0] if releases else None
           if not rel:
-              raise SystemExit("没取到预览版，GitHub API 可能限流，半小时后自动重试")
+              raise SystemExit("没取到 Release，GitHub API 可能限流，半小时后自动重试")
           tag = rel.get("tag_name", "")
           published = rel.get("published_at", "")
-          print(f"最新预览版：{tag}，发布时间：{published}")
+          is_preview = bool(rel.get("prerelease"))
+          kind = "预览版" if is_preview else "稳定版"
+          print(f"最新{kind}：{tag}，发布时间：{published}")
           if not tag:
               raise SystemExit("没取到版本号，半小时后自动重试")
 
           if tag == last:
-              print("没有新预览版，不发 TG")
+              print("没有新版本，不发 TG")
               raise SystemExit(0)
 
           token = os.environ.get("TG_BOT_TOKEN", "").strip()
@@ -163,29 +161,37 @@ jobs:
 
           body = (rel.get("body") or "").strip()
           preview_part = ""
+          stable_part = ""
           tip_line = ""
           if body:
               lines = body.split("\n")
-              in_preview = False
-              buf = []
+              section = ""
+              buf_preview = []
+              buf_stable = []
               for ln in lines:
                   if ln.startswith("## 自上一预览版本以来"):
-                      in_preview = True
+                      section = "preview"
                       continue
                   if ln.startswith("## 自上一稳定版本以来"):
-                      break
+                      section = "stable"
+                      continue
                   if ln.startswith("提示："):
                       tip_line = ln.strip()
                       continue
-                  if in_preview:
-                      buf.append(ln)
-              preview_part = "\n".join(buf).strip()
+                  if section == "preview":
+                      buf_preview.append(ln)
+                  elif section == "stable":
+                      buf_stable.append(ln)
+              preview_part = "\n".join(buf_preview).strip()
+              stable_lines = [l for l in buf_stable if l.strip()][:10]
+              stable_part = "\n".join(stable_lines).strip()
+          changelog = preview_part or stable_part
           parts = []
-          parts.append(f"📺 <b>MyTV 预览版更新：{esc(tag)}</b>")
+          parts.append(f"📺 <b>MyTV {kind}更新：{esc(tag)}</b>")
           if tip_line:
               parts.append(esc(tip_line))
-          if preview_part:
-              parts.append(esc(preview_part))
+          if changelog:
+              parts.append(esc(changelog))
           parts.append("Tip：arm64-v8a-64位，armeabi-v7a-32位，all-通用包，disguised-伪装版")
           parts.append(f"当前版本：{esc(tag)}")
           parts.append(f"发布时间：{esc(published)}")
@@ -239,8 +245,9 @@ jobs:
           info = {
               "version": tag,
               "published_at": published,
-              "prerelease": True,
+              "prerelease": is_preview,
               "changelog_preview": preview_part,
+              "changelog_stable_excerpt": stable_part,
               "changelog_full": body,
               "assets": [
                   {"name": a.get("name", ""), "size": a.get("size", 0),
@@ -317,7 +324,7 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git add last_mytv_release.txt
-            git commit -m "chore: update last mytv preview to $(cat last_mytv_release.txt)"
+            git commit -m "chore: update last mytv release to $(cat last_mytv_release.txt)"
             git pull --rebase
             git push
           else
